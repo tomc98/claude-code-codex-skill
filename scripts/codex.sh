@@ -28,7 +28,7 @@
 #   [stderr tail …]        diagnostics — printed on failure only, BEFORE the block
 #   CODEX_EXIT: <codex process exit code; '-' if codex was never invoked;
 #                for transfer: the bridge's exit code (app-server is terminated by design)>
-#   CODEX_STATUS: ok|ok_recovered|no_output|usage_error|capacity_exhausted|session_not_found|wrong_session|interrupted|transfer_failed
+#   CODEX_STATUS: ok|ok_recovered|no_output|usage_error|capacity_exhausted|session_not_found|wrong_session|wrong_task|interrupted|transfer_failed
 #   SESSION: <uuid; 'unknown' if codex was never invoked or printed no header;
 #            session_not_found echoes the requested id>
 #   ---
@@ -41,7 +41,11 @@
 #
 # Wrapper exit codes:
 #   0 ok / ok_recovered   1 no_output   2 usage_error
-#   3 capacity_exhausted  4 session_not_found / wrong_session   130 interrupted
+#   3 capacity_exhausted  4 session_not_found / wrong_session / wrong_task
+#   130 interrupted
+#
+# wrong_task: run/think/review read ANOTHER session's rollout (see the guard
+# below) — the answer may be that session's task, so it is withheld.
 #
 # resume --last is resolved BY THE WRAPPER to the newest rollout on this
 # machine (global, not cwd-filtered) and passed as an explicit session id, so
@@ -58,6 +62,27 @@
 #                           (default: gpt-6.2-sol — never inherited from config.toml)
 #   CODEX_DEFAULT_EFFORT    effort pinned on run/think/resume when --effort is absent
 #                           (default: medium)
+#   CODEX_SEAT_ROOT         where think seat folders are made (default: ~/.codex-seats)
+#   CODEX_NO_SEAT=1         think runs in --dir with the prompt as argv (no seat folder)
+#   CODEX_KEEP_SEAT=1       keep the seat folder after the run (default: removed)
+#   CODEX_NO_ROLLOUT_GUARD=1  skip the foreign-read guard (a task that is about
+#                           other sessions' rollouts)
+#
+# Seat folder (think): codex runs with -C <seat>, a private folder whose
+# AGENTS.md holds the whole task (prompts over ~100 KB go to TASK.md beside it),
+# and the prompt is "Execute the task in ./AGENTS.md." Compaction keeps the
+# AGENTS.md message but can drop the task prompt; a seat that lost its task
+# went looking for it in ~/.codex/sessions and adopted another seat's.
+# Recovery resumes in the same seat folder.
+#
+# Memories: think and review run with memories.use_memories=false (recovery
+# too) — a seat must not read summaries of older, unrelated sessions.
+#
+# Foreign-read guard (run/think/review): after a successful run the session's
+# own rollout is scanned (scripts/rollout-guard.py). A tool call that read
+# another session's rollout content or task text → wrong_task, exit 4, empty
+# final message. A missing rollout, python3 or parse failure fails open with a
+# one-line warning before the block.
 #
 # Service tier: run/think/resume always pin service_tier="default" unless --fast
 # is passed. Fast mode costs 2x — it is an explicit per-run opt-in, never a
@@ -101,10 +126,17 @@ RESUME_MODE=false   # resume must always produce a verifiable session header
 MODE_NAME=""        # for the guaranteed CODEX_START line
 ANNOUNCED=false
 FAST=false          # --fast: service_tier="fast" (2x cost) — explicit opt-in only
+SEAT_DIR=""         # think: private folder whose AGENTS.md is the task; codex runs there
+SEAT_PROMPT="Execute the task in ./AGENTS.md."
+SEAT_MAX_BYTES=102400   # AGENTS.md is read up to project_doc_max_bytes (131072 here)
+SEAT_HEAD_BYTES=61440   # oversized prompts: this much stays in AGENTS.md, all of it in TASK.md
+MEMORIES_OFF=false  # think/review: -c memories.use_memories=false, recovery included
+GUARD=false         # run/think/review: foreign-read guard before delivering
 
 cleanup() {
     [ -n "$OUTPUT_FILE" ] && rm -f "$OUTPUT_FILE"
     [ -n "$STDERR_FILE" ] && rm -f "$STDERR_FILE"
+    [ -n "$SEAT_DIR" ] && [ "${CODEX_KEEP_SEAT:-}" != 1 ] && rm -rf "$SEAT_DIR"
 }
 trap cleanup EXIT
 
@@ -150,8 +182,14 @@ usage() {
         '' \
         'Exit codes:' \
         '  0 ok / ok_recovered      1 no_output / transfer_failed   2 usage_error' \
-        '  3 capacity_exhausted     4 session_not_found / wrong_session' \
+        '  3 capacity_exhausted     4 session_not_found / wrong_session / wrong_task' \
         '  130 interrupted (INT/TERM/HUP — child killed, block still emitted)' \
+        '' \
+        'think runs codex from a private seat folder whose AGENTS.md holds the task' \
+        '(CODEX_NO_SEAT=1 opts out); think and review run with memories off.' \
+        'wrong_task: run/think/review read another session'"'"'s rollout under' \
+        '~/.codex/sessions, so the answer may be that session'"'"'s task — withheld' \
+        '(CODEX_NO_ROLLOUT_GUARD=1 skips the check).' \
         '' \
         'On a failed run (empty output or non-zero codex exit) classified as' \
         'recoverable (model at capacity / stream error / 429), the wrapper resumes the' \
@@ -250,6 +288,7 @@ emit_result_block() { # $1=status $2=session-id
 finish_ok() { # $1 = ok|ok_recovered
     local sid
     sid=$(extract_session_id "$STDERR_FILE")
+    guard_rollout "$sid"
     emit_result_block "$1" "$sid"
     cat "$OUTPUT_FILE"
     exit 0
@@ -291,6 +330,48 @@ check_requested_session() {
         fi
     fi
     return 0
+}
+
+# Foreign-read guard. A seat whose context was compacted lost its task, went
+# looking for "its own" rollout under ~/.codex/sessions by id prefix (UUIDv7
+# ids share leading hex), opened ANOTHER seat's rollout and returned that
+# seat's review as its own — schema-valid, CODEX_STATUS ok. Never deliver an
+# answer from a session that read another session's rollout. FAILS OPEN (one
+# warning line) when the rollout cannot be scanned.
+guard_rollout() { # $1 = session id
+    [ "$GUARD" = true ] && [ "${CODEX_NO_ROLLOUT_GUARD:-}" != 1 ] || return 0
+    local sid="$1" f files=() out rc
+    if [ "${EPHEMERAL:-false}" = true ]; then
+        echo "[codex] warning: --ephemeral leaves no rollout — foreign-read guard skipped"
+        return 0
+    fi
+    if [ -z "$sid" ]; then
+        echo "[codex] warning: no session id reported — foreign-read guard skipped"
+        return 0
+    fi
+    if ! command -v python3 >/dev/null 2>&1; then
+        echo "[codex] warning: python3 not found — foreign-read guard skipped"
+        return 0
+    fi
+    for f in "$CODEX_SESSIONS_DIR"/*/*/*/rollout-*"$sid".jsonl; do
+        [ -f "$f" ] && files+=("$f")
+    done
+    if [ "${#files[@]}" -eq 0 ]; then
+        echo "[codex] warning: no rollout for $sid under $CODEX_SESSIONS_DIR — foreign-read guard skipped"
+        return 0
+    fi
+    out=$(python3 "$SCRIPT_DIR/rollout-guard.py" "$sid" "$CODEX_SESSIONS_DIR" "${files[@]}" 2>&1)
+    rc=$?
+    case "$rc" in
+        0|2) [ -n "$out" ] && printf '%s\n' "$out"
+             return 0 ;;
+        3)   printf '%s\n' "$out"
+             echo "[codex] refusing to deliver: session $sid read another session's rollout, so its answer may be that session's task. Re-run it."
+             emit_result_block wrong_task "$sid"
+             exit 4 ;;
+        *)   echo "[codex] warning: foreign-read guard failed (exit $rc): $(printf '%s' "$out" | tail -1) — not scanned"
+             return 0 ;;
+    esac
 }
 
 # ── Execution core ───────────────────────────────────────────────────
@@ -336,6 +417,7 @@ build_recovery_cmd() { # $1 = session id — SAME model/effort/schema/SANDBOX as
     CMD+=(-c "service_tier=\"$(tier_name)\"")   # same tier as the primary run — recovery never upgrades
     # features also derive from the CURRENT invocation — keep the v2 spawn schema on recovery
     [ "$EFFORT" = "ultra" ] && CMD+=(-c 'features.multi_agent_v2=true')
+    [ "$MEMORIES_OFF" = true ] && CMD+=(-c 'memories.use_memories=false')
     CMD+=(-o "$OUTPUT_FILE" -- "$1" "$RECOVERY_PROMPT")
 }
 
@@ -369,7 +451,8 @@ run_with_recovery() {
         sleep "$backoff"
         : > "$OUTPUT_FILE"
         build_recovery_cmd "$sid"
-        RUN_DIR="${DIR:-$RUN_DIR}"
+        # a think seat resumes in its seat folder so its AGENTS.md stays loaded
+        RUN_DIR="${SEAT_DIR:-${DIR:-$RUN_DIR}}"
         exec_with_heartbeat
         # FAIL CLOSED: only a run that verifiably resumed OUR session counts.
         # An identity miss burns the attempt and retries — it never delivers
@@ -443,7 +526,9 @@ parse_common_flags() {
 build_cmd() {
     # Builds CMD array from parsed globals. Caller sets defaults before calling.
     CMD=("$CODEX_BIN" exec --skip-git-repo-check --color never)
-    [[ -n "$DIR" ]]     && CMD+=(-C "$DIR")
+    local cd_dir="$DIR" prompt="$PROMPT"
+    [[ -n "$SEAT_DIR" ]] && { cd_dir="$SEAT_DIR"; prompt="$SEAT_PROMPT"; }
+    [[ -n "$cd_dir" ]]  && CMD+=(-C "$cd_dir")
     [[ -n "$MODEL" ]]   && CMD+=(-m "$MODEL")
     [[ -n "$EFFORT" ]]  && CMD+=(-c "model_reasoning_effort=\"$EFFORT\"")
     [[ -n "$SANDBOX" ]] && CMD+=(-s "$SANDBOX")
@@ -454,6 +539,7 @@ build_cmd() {
     # ultra spawns subagents; multi_agent_v2 (stable, default-off as of 0.147.0) adds
     # per-spawn model/reasoning_effort params so dispatch prompts can tier them (luna xhigh)
     [[ "$EFFORT" == "ultra" ]] && CMD+=(-c 'features.multi_agent_v2=true')
+    [[ "$MEMORIES_OFF" == true ]] && CMD+=(-c 'memories.use_memories=false')
 
     for img in "${IMAGES[@]}"; do
         CMD+=(-i "$img")
@@ -463,7 +549,45 @@ build_cmd() {
     done
 
     CMD+=(-o "$OUTPUT_FILE")
-    CMD+=(-- "$PROMPT")   # '--' so prompts starting with '-' are never parsed as flags
+    CMD+=(-- "$prompt")   # '--' so prompts starting with '-' are never parsed as flags
+}
+
+head_utf8() { # $1 = max bytes; cut on a character boundary
+    LC_ALL=C head -c "$1" | { iconv -f UTF-8 -t UTF-8 -c 2>/dev/null || cat; }
+}
+
+# Seat folder (think). Compaction keeps the developer prompts and the AGENTS.md
+# message but can drop the task prompt; a seat run from a folder whose
+# AGENTS.md IS the task kept it through two compactions (2026-11-18). The
+# repository stays reachable by absolute path. Sets SEAT_DIR.
+make_seat() {
+    [ "${CODEX_NO_SEAT:-}" = 1 ] && return 0
+    local root="${CODEX_SEAT_ROOT:-$HOME/.codex-seats}" work bytes
+    work=$(cd "${DIR:-.}" && pwd) || fail_usage "cannot resolve working directory: ${DIR:-$PWD}"
+    mkdir -p "$root" 2>/dev/null && SEAT_DIR=$(mktemp -d "$root/seat.XXXXXX" 2>/dev/null) \
+        || fail_usage "cannot create a seat folder under $root (set CODEX_SEAT_ROOT, or CODEX_NO_SEAT=1)"
+    bytes=$(printf '%s' "$PROMPT" | wc -c | tr -d ' ')
+    if [ "$bytes" -gt "$SEAT_MAX_BYTES" ]; then
+        printf '%s\n' "$PROMPT" > "$SEAT_DIR/TASK.md" || fail_usage "cannot write the seat's TASK.md in $SEAT_DIR"
+    fi
+    {
+        printf '%s\n\n' '# TASK FOR THIS CODEX SEAT'
+        printf '%s\n\n' "This file is your whole task. If your context was compacted and you cannot see a task, this file is it — re-read it ($SEAT_DIR/AGENTS.md); never search ~/.codex for it."
+        printf '%s\n' "Repository / working directory: $work — run your commands there (cd $work)."
+        printf '%s\n\n' "If the repository has its own AGENTS.md, it is at $work/AGENTS.md — read it there; codex does not load it for this seat."
+        if [ "$bytes" -gt "$SEAT_MAX_BYTES" ]; then
+            printf '%s\n\n' "Your full task is in ./TASK.md ($SEAT_DIR/TASK.md) — read it now and after any compaction. Its first part:"
+            printf '%s\n\n' '---'
+            printf '%s' "$PROMPT" | head_utf8 "$SEAT_HEAD_BYTES"
+            printf '\n'
+        else
+            printf '%s\n\n' '---'
+            printf '%s\n' "$PROMPT"
+        fi
+    } > "$SEAT_DIR/AGENTS.md" || fail_usage "cannot write the seat's AGENTS.md in $SEAT_DIR"
+    # read-only reads the repo by path; a writable sandbox needs it as a root
+    [ "$SANDBOX" != "read-only" ] && ADD_DIRS+=("$work")
+    return 0
 }
 
 announce() { # $1=mode — idempotent; a preflight message may have announced already
@@ -502,6 +626,7 @@ run_codex() {
     [[ -z "$MODEL" ]]   && MODEL="$DEFAULT_MODEL"
     [[ -z "$EFFORT" ]]  && EFFORT="$DEFAULT_EFFORT"
     SEARCH=true
+    GUARD=true
 
     build_cmd
     announce run
@@ -523,9 +648,13 @@ think_codex() {
     [[ -z "$MODEL" ]]   && MODEL="$DEFAULT_MODEL"
     [[ -z "$EFFORT" ]]  && EFFORT="$DEFAULT_EFFORT"
     SEARCH=true
+    MEMORIES_OFF=true
+    GUARD=true
+    make_seat
 
     build_cmd
     announce think
+    [[ -n "$SEAT_DIR" ]] && echo "[codex] seat: $SEAT_DIR (task in its AGENTS.md; repository ${DIR:-$PWD})"
     run_with_recovery
 }
 
@@ -685,6 +814,8 @@ review_codex() {
     # this override a full-access user config makes "read-only review" a lie
     CMD+=(-c 'sandbox_mode="read-only"')
     FAST=false; CMD+=(-c 'service_tier="default"')   # review clones config too — never fast
+    MEMORIES_OFF=true; CMD+=(-c 'memories.use_memories=false')
+    GUARD=true   # review diffs its cwd repo, so no seat folder: memories off + guard only
     [[ -n "$base" ]]   && CMD+=(--base "$base")
     [[ -n "$commit" ]] && CMD+=(--commit "$commit")
     $uncommitted       && CMD+=(--uncommitted)

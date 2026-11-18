@@ -9,6 +9,13 @@ n=$(cat "$state" 2>/dev/null || echo 0)
 n=$((n + 1))
 echo "$n" > "$state"
 printf '%s\n' "$@" > "$state.args.$n"
+# Seat evidence: the cwd codex ran in (recovery cd's there) and the task files
+# of the folder it was pointed at — the wrapper removes the seat on exit
+pwd > "$state.cwd.$n"
+cdir="$PWD"; prev=""
+for a in "$@"; do [ "$prev" = "-C" ] && cdir="$a"; prev="$a"; done
+[ -f "$cdir/AGENTS.md" ] && cp "$cdir/AGENTS.md" "$state.agents.$n"
+[ -f "$cdir/TASK.md" ] && cp "$cdir/TASK.md" "$state.task.$n"
 
 sid="${STUB_SID:-019f0000-0000-7000-8000-000000000001}"
 
@@ -273,6 +280,16 @@ case "${STUB_SCENARIO:?STUB_SCENARIO required}" in
     no_header)
         echo "no session line at all" >&2
         echo "UNVERIFIABLE ANSWER" > "$out"
+        ;;
+    rollout_ok)
+        # Writes this session's rollout from the STUB_ROLLOUT fixture
+        # (@SESSIONS@ → the sessions dir) and answers; the wrapper's
+        # foreign-read guard then judges that rollout
+        emit_header "$sid"
+        rd="${CODEX_SESSIONS_DIR:?}/2026/11/17"
+        mkdir -p "$rd"
+        sed "s#@SESSIONS@#${CODEX_SESSIONS_DIR}#g" "${STUB_ROLLOUT:?}" > "$rd/rollout-2026-11-17T22-04-53-$sid.jsonl"
+        if $is_review; then echo "SEAT ANSWER"; else echo "SEAT ANSWER" > "$out"; fi
         ;;
     blank_ok)
         emit_header "$sid"

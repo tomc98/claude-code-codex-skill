@@ -24,7 +24,7 @@ run_case() { # name scenario expected_exit expected_status [ENV=val...] -- wrapp
     # stdout — a regression that moves envelope lines to stderr must fail
     env CODEX_BIN="$STUB" STUB_STATE="$state" STUB_SCENARIO="$scenario" STUB_SID="$SID" \
         CODEX_RECOVER_BACKOFF=1 CODEX_RECOVER_ATTEMPTS=2 CODEX_HEARTBEAT_SECS=2 \
-        CODEX_SESSIONS_DIR="$TMP/sessions-$name" \
+        CODEX_SESSIONS_DIR="$TMP/sessions-$name" CODEX_SEAT_ROOT="$TMP/seats-$name" \
         ${envs[@]+"${envs[@]}"} "$WRAP" "$@" > "$outfile" 2> "$outfile.err"
     local got_exit=$?
     local got_status
@@ -224,6 +224,7 @@ mk_rollout relschema
 echo '{}' > "$TMP/relschema.json"
 ( cd "$TMP" && env CODEX_BIN="$STUB" STUB_STATE="$TMP/state-relschema" STUB_SCENARIO=capacity_then_resume_ok STUB_SID="$SID" \
       CODEX_RECOVER_BACKOFF=1 CODEX_RECOVER_ATTEMPTS=2 CODEX_HEARTBEAT_SECS=2 CODEX_SESSIONS_DIR="$TMP/sessions-relschema" \
+      CODEX_SEAT_ROOT="$TMP/seats-relschema" \
       "$WRAP" think "test prompt" --schema relschema.json > "$TMP/out-relschema" 2> "$TMP/out-relschema.err" )
 relexit=$?
 if [ "$relexit" = "0" ] && grep -q '^CODEX_STATUS: ok_recovered$' "$TMP/out-relschema"; then
@@ -262,9 +263,12 @@ expect "baddir: stub not called" test "$(cat "$LAST_STATE")" = "0"
 run_case badschema ok 2 usage_error -- think "test prompt" --schema "$TMP/no-such-schema.json"
 expect "badschema: stub not called" test "$(cat "$LAST_STATE")" = "0"
 
-# 25. prompt starting with '-' passed after -- reaches codex as a positional arg
+# 25. prompt starting with '-' passed after -- reaches codex intact: verbatim in
+#     the seat's AGENTS.md (think), or as the positional arg without a seat
 run_case dashprompt ok 0 ok -- think -- "-weird prompt starting with dash"
-expect "dashprompt: prompt delivered positionally" test "$(arg_after -- "$LAST_STATE.args.1")" = "-weird prompt starting with dash"
+expect "dashprompt: prompt verbatim in the seat AGENTS.md" test "$(tail -1 "$LAST_STATE.agents.1")" = "-weird prompt starting with dash"
+run_case dashprompt-noseat ok 0 ok CODEX_NO_SEAT=1 -- think -- "-weird prompt starting with dash"
+expect "dashprompt-noseat: prompt delivered positionally" test "$(arg_after -- "$LAST_STATE.args.1")" = "-weird prompt starting with dash"
 
 # 26. whitespace-only output file is NOT a final message
 run_case blank blank_ok 1 no_output -- think "test prompt"
@@ -381,16 +385,16 @@ sigstate="$TMP/state-signal"; echo 0 > "$sigstate"
 sigout="$TMP/out-signal"
 env CODEX_BIN="$STUB" STUB_STATE="$sigstate" STUB_SCENARIO=slow_ok STUB_SID="$SID" \
     CODEX_RECOVER_BACKOFF=1 CODEX_RECOVER_ATTEMPTS=2 CODEX_HEARTBEAT_SECS=2 \
-    CODEX_SESSIONS_DIR="$TMP/sessions-signal" \
+    CODEX_SESSIONS_DIR="$TMP/sessions-signal" CODEX_SEAT_ROOT="$TMP/seats-signal" \
     "$WRAP" think "test prompt" > "$sigout" 2> "$sigout.err" &
 wpid=$!
 sleep 2
 kill -TERM "$wpid" 2>/dev/null
 wait "$wpid"; sigexit=$?
-if [ "$sigexit" = "130" ] && grep -q '^CODEX_STATUS: interrupted$' "$sigout"; then
+if [ "$sigexit" = "130" ] && grep -q '^CODEX_STATUS: interrupted$' "$sigout" && [ -z "$(ls -A "$TMP/seats-signal")" ]; then
     echo "PASS  signal (exit=130 status=interrupted)"; PASS=$((PASS+1))
 else
-    echo "FAIL  signal — want exit=130 status=interrupted, got exit=$sigexit status=$(grep -m1 '^CODEX_STATUS:' "$sigout" | awk '{print $2}')"
+    echo "FAIL  signal — want exit=130 status=interrupted and the seat removed, got exit=$sigexit status=$(grep -m1 '^CODEX_STATUS:' "$sigout" | awk '{print $2}') seats=$(ls -A "$TMP/seats-signal" | tr '\n' ' ')"
     sed 's/^/      | /' "$sigout" | head -10
     FAIL=$((FAIL+1))
 fi
@@ -402,7 +406,7 @@ stubstate="$TMP/state-stubborn"; echo 0 > "$stubstate"
 stubout="$TMP/out-stubborn"
 env CODEX_BIN="$STUB" STUB_STATE="$stubstate" STUB_SCENARIO=slow_stubborn STUB_SID="$SID" \
     CODEX_RECOVER_BACKOFF=1 CODEX_RECOVER_ATTEMPTS=2 CODEX_HEARTBEAT_SECS=2 \
-    CODEX_SESSIONS_DIR="$TMP/sessions-stubborn" \
+    CODEX_SESSIONS_DIR="$TMP/sessions-stubborn" CODEX_SEAT_ROOT="$TMP/seats-stubborn" \
     "$WRAP" think "test prompt" > "$stubout" 2> "$stubout.err" &
 wpid=$!
 sleep 2
@@ -503,6 +507,140 @@ run_case resume-ultra-recover capacity_then_resume_ok 0 ok_recovered -- resume -
 expect "resume-ultra-recover: recovery keeps multi_agent_v2" grep -qx -- 'features.multi_agent_v2=true' "$LAST_STATE.args.2"
 run_case resume-preflight-effort ok 2 usage_error CODEX_DEFAULT_EFFORT=max -- resume --session "not-a-uuid" "hi"
 expect "resume-preflight-effort: CODEX_START never effort=config" grep -q '^CODEX_START: .* effort=max ' "$LAST_OUT"
+
+# 38. think runs codex from a private SEAT folder whose AGENTS.md is the task:
+#     compaction keeps AGENTS.md but can drop the task prompt, and a seat that
+#     lost its task adopted another seat's from ~/.codex/sessions
+FX="$(cd "$(dirname "$0")" && pwd)/fixtures"
+SEAT_PROMPT="Execute the task in ./AGENTS.md."
+mkdir -p "$TMP/repo"
+run_case seat ok 0 ok -- think "review the widget cache diff" --dir "$TMP/repo"
+A="$LAST_STATE.args.1"; AG="$LAST_STATE.agents.1"
+SEAT=$(arg_after -C "$A")
+expect "seat: -C is a folder under CODEX_SEAT_ROOT"      bash -c 'case "$1" in "$2"/seat.*) exit 0 ;; esac; exit 1' _ "$SEAT" "$TMP/seats-seat"
+expect "seat: the prompt is the short pointer"           test "$(arg_after -- "$A")" = "$SEAT_PROMPT"
+expect "seat: AGENTS.md header"                          test "$(head -1 "$AG")" = "# TASK FOR THIS CODEX SEAT"
+expect "seat: AGENTS.md says never search ~/.codex"      grep -q 'cannot see a task, this file is it .* never search ~/.codex for it' "$AG"
+expect "seat: AGENTS.md names the repository"            grep -qF "Repository / working directory: $TMP/repo — run your commands there (cd $TMP/repo)" "$AG"
+expect "seat: AGENTS.md points at the repo's AGENTS.md"  grep -qF "it is at $TMP/repo/AGENTS.md" "$AG"
+expect "seat: AGENTS.md ends with the prompt verbatim"   test "$(tail -1 "$AG")" = "review the widget cache diff"
+expect "seat: read-only needs no --add-dir"              bash -c '! grep -qx -- --add-dir "$1"' _ "$A"
+expect "seat: memories off"                              grep -qx -- 'memories.use_memories=false' "$A"
+expect "seat: CODEX_START keeps the repository dir"      grep -q "^CODEX_START: mode=think .* dir=$TMP/repo\$" "$LAST_OUT"
+expect "seat: seat line printed"                         grep -qF "[codex] seat: $SEAT " "$LAST_OUT"
+expect "seat: folder removed on exit"                    test ! -e "$SEAT"
+run_case seat-keep ok 0 ok CODEX_KEEP_SEAT=1 -- think "keep me"
+expect "seat-keep: CODEX_KEEP_SEAT=1 keeps the folder"   test -f "$(arg_after -C "$LAST_STATE.args.1")/AGENTS.md"
+expect "seat-keep: repository defaults to the cwd"       grep -qF "Repository / working directory: $PWD — " "$LAST_STATE.agents.1"
+run_case seat-write ok 0 ok -- think "edit it" --dir "$TMP/repo" --sandbox workspace-write
+expect "seat-write: writable sandbox adds the repo"      test "$(arg_after --add-dir "$LAST_STATE.args.1")" = "$TMP/repo"
+run_case noseat ok 0 ok CODEX_NO_SEAT=1 -- think "review the widget cache diff" --dir "$TMP/repo"
+expect "noseat: -C is the --dir"                         test "$(arg_after -C "$LAST_STATE.args.1")" = "$TMP/repo"
+expect "noseat: the original prompt is positional"       test "$(arg_after -- "$LAST_STATE.args.1")" = "review the widget cache diff"
+expect "noseat: no seat folder made"                     test ! -e "$TMP/seats-noseat"
+expect "noseat: memories still off"                      grep -qx -- 'memories.use_memories=false' "$LAST_STATE.args.1"
+run_case seat-badroot ok 2 usage_error CODEX_SEAT_ROOT=/proc/no-seats-here -- think "x"
+expect "seat-badroot: codex not invoked"                 test "$(cat "$LAST_STATE")" = "0"
+
+# 38b. oversized prompt (>100 KB; codex reads AGENTS.md up to 128 KB here): the
+#      full prompt goes to TASK.md, AGENTS.md keeps a head cut on a UTF-8 boundary
+python3 -c 'import sys; h="BEGIN-TASK\n"; sys.stdout.write(h + "a" * (61440 - len(h) - 1) + "\u00e9\n" + "".join("line %05d %s\n" % (i, "z" * 80) for i in range(500)) + "END-TASK")' > "$TMP/big-prompt.txt"
+run_case seat-big ok 0 ok -- think "$(cat "$TMP/big-prompt.txt")" --dir "$TMP/repo"
+AG="$LAST_STATE.agents.1"
+expect "seat-big: TASK.md holds the full prompt"         cmp -s "$LAST_STATE.task.1" <(cat "$TMP/big-prompt.txt"; echo)
+expect "seat-big: AGENTS.md points at TASK.md"           grep -q 'Your full task is in ./TASK.md .* read it now and after any compaction' "$AG"
+expect "seat-big: AGENTS.md keeps the head"              grep -qx 'BEGIN-TASK' "$AG"
+expect "seat-big: AGENTS.md stops before the end"        bash -c '! grep -q END-TASK "$1"' _ "$AG"
+expect "seat-big: AGENTS.md under 100 KB"                test "$(wc -c < "$AG")" -lt 102400
+expect "seat-big: AGENTS.md is valid UTF-8"              python3 -c 'import sys; open(sys.argv[1], encoding="utf-8", errors="strict").read()' "$AG"
+expect "seat-big: the prompt is the short pointer"       test "$(arg_after -- "$LAST_STATE.args.1")" = "$SEAT_PROMPT"
+run_case seat-small ok 0 ok -- think "small" --dir "$TMP/repo"
+expect "seat-small: no TASK.md"                          test ! -e "$LAST_STATE.task.1"
+
+# 38c. recovery resumes in the SAME seat folder (its AGENTS.md still loaded), memories off
+mk_rollout seat-recover
+run_case seat-recover capacity_then_resume_ok 0 ok_recovered -- think "test prompt" --dir "$TMP/repo"
+expect "seat-recover: resume ran in the seat folder"     test "$(cat "$LAST_STATE.cwd.2")" = "$(arg_after -C "$LAST_STATE.args.1")"
+expect "seat-recover: AGENTS.md there at recovery"       test "$(head -1 "$LAST_STATE.agents.2")" = "# TASK FOR THIS CODEX SEAT"
+expect "seat-recover: recovery memories off"             grep -qx -- 'memories.use_memories=false' "$LAST_STATE.args.2"
+expect "seat-recover: recovered content delivered"       grep -q '^RECOVERED FINAL$' "$LAST_OUT"
+mk_rollout noseat-recover
+run_case noseat-recover capacity_then_resume_ok 0 ok_recovered CODEX_NO_SEAT=1 -- think "test prompt" --dir "$TMP/repo"
+expect "noseat-recover: resume ran in --dir"             test "$(cat "$LAST_STATE.cwd.2")" = "$TMP/repo"
+
+# 38d. memories: review off (recovery too); run untouched
+run_case review-mem ok_review 0 ok -- review --uncommitted
+expect "review-mem: review memories off"                 grep -qx -- 'memories.use_memories=false' "$LAST_STATE.args.1"
+mk_rollout review-mem-recover
+run_case review-mem-recover review_capacity_then_resume_ok 0 ok_recovered -- review --uncommitted
+expect "review-mem-recover: recovery memories off"       grep -qx -- 'memories.use_memories=false' "$LAST_STATE.args.2"
+run_case run-mem ok 0 ok -- run "do it"
+expect "run-mem: run leaves memories alone"              bash -c '! grep -q memories "$1"' _ "$LAST_STATE.args.1"
+expect "run-mem: run has no seat"                        test "$(arg_after -- "$LAST_STATE.args.1")" = "do it"
+
+# 39. foreign-read guard: a session that read ANOTHER session's rollout must
+#     not deliver (wrong_task, exit 4, empty final message). Fixtures are
+#     trimmed real rollouts; @SESSIONS@ becomes the case's sessions dir.
+place_foreign() { # case day filename — the sibling whose task leaked
+    mkdir -p "$TMP/sessions-$1/$2"
+    sed "s#@SESSIONS@#$TMP/sessions-$1#g" "$FX/rollout-foreign-task.jsonl" > "$TMP/sessions-$1/$2/$3"
+}
+no_message() { test -z "$(sed -n '/^---$/,$p' "$1" | sed '1d')"; }
+before_block() { # pattern outfile — line matching pattern precedes CODEX_EXIT
+    local l; l=$(grep -n -- "$1" "$2" | head -1 | cut -d: -f1)
+    [ -n "$l" ] && [ "$l" -lt "$(grep -n '^CODEX_EXIT:' "$2" | cut -d: -f1)" ]
+}
+BAD_SID=01a1e965-5092-7650-bf38-48a4f848dc60
+F_NAME=rollout-2026-11-17T22-05-14-01a1e965-a3fa-7582-a552-d050726a7774.jsonl
+place_foreign guard-bad 2026/11/17 "$F_NAME"
+run_case guard-bad rollout_ok 4 wrong_task STUB_SID=$BAD_SID STUB_ROLLOUT="$FX/rollout-bad.jsonl" -- think "review the widget cache diff"
+expect "guard-bad: showed the sibling's task"            grep -q "line 13 (call at line 12) showed the task of $F_NAME" "$LAST_OUT"
+expect "guard-bad: showed the sibling's records"         grep -q "line 15 (call at line 14) showed rollout records of $F_NAME" "$LAST_OUT"
+expect "guard-bad: own-rollout reads not flagged"        test "$(grep -c 'foreign rollout read' "$LAST_OUT")" = "2"
+expect "guard-bad: borrowed answer withheld"             no_message "$LAST_OUT"
+expect "guard-bad: SESSION is the seat"                  grep -q "^SESSION: $BAD_SID\$" "$LAST_OUT"
+expect "guard-bad: CODEX_EXIT is codex's 0"              grep -q '^CODEX_EXIT: 0$' "$LAST_OUT"
+expect "guard-bad: diagnostics before the block"         before_block 'foreign rollout read' "$LAST_OUT"
+run_case guard-glob rollout_ok 4 wrong_task STUB_SID=01a1e963-adaa-7541-82bb-5ddca6b59441 STUB_ROLLOUT="$FX/rollout-glob.jsonl" -- think "x"
+expect "guard-glob: names the glob"                      grep -qF 'showed rollout records of *22-03-*.jsonl' "$LAST_OUT"
+expect "guard-glob: borrowed answer withheld"            no_message "$LAST_OUT"
+place_foreign guard-prefix 2026/11/16 rollout-2026-11-16T11-37-20-01a1e200-69b4-7a60-bd76-76b2bc08a890.jsonl
+run_case guard-prefix rollout_ok 4 wrong_task STUB_SID=01a1e200-61b3-7c13-93d8-ad0e82821aa3 STUB_ROLLOUT="$FX/rollout-prefix.jsonl" -- think "x"
+expect "guard-prefix: plain-text task of a prefix match" grep -q 'showed the task of rollout-2026-11-16T11-37-20-01a1e200-69b4-7a60-bd76-76b2bc08a890.jsonl' "$LAST_OUT"
+run_case guard-review rollout_ok 4 wrong_task STUB_SID=$BAD_SID STUB_ROLLOUT="$FX/rollout-bad.jsonl" -- review --uncommitted
+expect "guard-review: borrowed review withheld"          no_message "$LAST_OUT"
+run_case guard-run rollout_ok 4 wrong_task STUB_SID=01a1e963-adaa-7541-82bb-5ddca6b59441 STUB_ROLLOUT="$FX/rollout-glob.jsonl" -- run "x"
+mk_rollout guard-recover
+run_case guard-recover capacity_then_resume_ok 0 ok_recovered -- think "test prompt"
+expect "guard-recover: recovered run is scanned too"     bash -c '! grep -q "foreign-read guard skipped" "$1"' _ "$LAST_OUT"
+
+# 39b. no trip: listings, memories, own rollout, a session the task names, a clean seat
+place_foreign guard-listing 2026/11/17 "$F_NAME"
+run_case guard-listing rollout_ok 0 ok STUB_SID=$BAD_SID STUB_ROLLOUT="$FX/rollout-listing.jsonl" -- think "x"
+expect "guard-listing: answer delivered"                 grep -q '^SEAT ANSWER$' "$LAST_OUT"
+run_case guard-memories rollout_ok 0 ok STUB_SID=$BAD_SID STUB_ROLLOUT="$FX/rollout-memories.jsonl" -- think "x"
+run_case guard-own rollout_ok 0 ok STUB_SID=$BAD_SID STUB_ROLLOUT="$FX/rollout-own.jsonl" -- think "x"
+run_case guard-delta rollout_ok 0 ok STUB_SID=01a1af8e-8f9c-7b50-8b27-fde8930b0752 STUB_ROLLOUT="$FX/rollout-delta.jsonl" -- think "x"
+run_case guard-good rollout_ok 0 ok STUB_SID=01a1ec85-bcf9-7ab0-8d92-6e9d5d831143 STUB_ROLLOUT="$FX/rollout-good.jsonl" -- think "x"
+expect "guard-good: answer delivered"                    grep -q '^SEAT ANSWER$' "$LAST_OUT"
+expect "guard-good: no warning"                          bash -c '! grep -q "warning" "$1"' _ "$LAST_OUT"
+expect "guard-good: fixture has many non-session uuids"  test "$(grep -oE '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' "$FX/rollout-good.jsonl" | sort -u | wc -l)" -ge 15
+run_case guard-off rollout_ok 0 ok CODEX_NO_ROLLOUT_GUARD=1 STUB_SID=$BAD_SID STUB_ROLLOUT="$FX/rollout-bad.jsonl" -- think "x"
+expect "guard-off: CODEX_NO_ROLLOUT_GUARD=1 delivers"    grep -q '^SEAT ANSWER$' "$LAST_OUT"
+mk_rollout guard-resume
+run_case guard-resume ok 0 ok -- resume --session "$SID" "follow-up"
+expect "guard-resume: resume is not guarded"             bash -c '! grep -q "foreign-read guard" "$1"' _ "$LAST_OUT"
+
+# 39c. the guard fails OPEN with one warning line before the block
+run_case guard-missing ok 0 ok -- think "x"
+expect "guard-missing: warns"                            before_block 'warning: no rollout for .* foreign-read guard skipped' "$LAST_OUT"
+expect "guard-missing: answer delivered"                 grep -q '^FINAL ANSWER$' "$LAST_OUT"
+printf 'not json\n{"type": \n' > "$TMP/garbage.jsonl"
+run_case guard-garbage rollout_ok 0 ok STUB_ROLLOUT="$TMP/garbage.jsonl" -- think "x"
+expect "guard-garbage: warns about unparseable lines"    before_block 'skipped 2 unparseable rollout line' "$LAST_OUT"
+expect "guard-garbage: answer delivered"                 grep -q '^SEAT ANSWER$' "$LAST_OUT"
+run_case guard-ephemeral ok 0 ok -- think "x" --ephemeral
+expect "guard-ephemeral: warns"                          before_block 'warning: --ephemeral leaves no rollout' "$LAST_OUT"
 
 echo
 echo "==== $PASS passed, $FAIL failed ===="
