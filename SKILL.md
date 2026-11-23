@@ -241,6 +241,7 @@ Apply these when you opt into `--model gpt-6.2-astra` (written for 6 Astra; re-c
 - Multi-file orchestration — you coordinate better across many files
 - Conversational responses or explanations
 - Tasks requiring mid-execution user interaction
+- From inside a Codex pane (a herd `--kind codex` worker): a nested `codex exec` is killed (exit 130) when your tool call ends, so codex.sh refuses it. Ask your subcommander for a separate herd codex pane as the review seat.
 
 ## Parallelism
 

@@ -131,6 +131,13 @@ run_case partial partial_then_die 1 no_output -- run "test prompt"
 expect "partial: partial output not delivered as ok" bash -c '! sed -n "/^---$/,\$p" '"$LAST_OUT"' | grep -q "PARTIAL ANSWER"'
 expect "partial: exact CODEX_EXIT surfaced" grep -q "^CODEX_EXIT: 5\$" "$LAST_OUT"
 
+# 7b. inside a Codex pane a nested exec is refused at once, naming the workaround; the override and a non-codex
+#     ancestry still run (internal-agent-7989-spec, 2026-11-23)
+run_case nested ok 2 usage_error CODEX_FAKE_ANCESTORS=zsh,codex,hc -- think "test prompt"
+grep -q "inside a Codex pane" "$TMP/out-nested" && PASS=$((PASS+1)) || { echo "FAIL  nested: refusal names the cause"; FAIL=$((FAIL+1)); }
+run_case nestedallow ok 0 ok CODEX_FAKE_ANCESTORS=codex CODEX_ALLOW_NESTED=1 -- think "test prompt"
+run_case notnested ok 0 ok CODEX_FAKE_ANCESTORS=zsh,claude,hc -- think "test prompt"
+
 # 8. codex rejects the invocation (bad flag value / conflicting args) → usage_error
 run_case clireject cli_reject 2 usage_error -- think "test prompt" --sandbox wat
 run_case cliconflict cli_conflict 2 usage_error -- review --uncommitted "x"

@@ -920,6 +920,31 @@ trap on_signal INT TERM HUP
 
 [[ $# -lt 1 ]] && fail_usage "no command given (use: run, think, resume, review, transfer — see 'help')"
 
+# A codex exec nested inside a Codex pane dies with SIGINT (exit 130) when the outer tool call returns or times
+# out: the outer shell tool ends the child's process group (internal-agent-7989-spec, 2026-11-23, 3 of 3 runs).
+# Refuse at once instead, and name the way round it. CODEX_ALLOW_NESTED=1 overrides; CODEX_FAKE_ANCESTORS
+# (comma list of process names) stands in for the real ancestry in tests.
+inside_codex() {
+    local names pid comm
+    if [ -n "${CODEX_FAKE_ANCESTORS:-}" ]; then
+        names=",${CODEX_FAKE_ANCESTORS},"; [[ "$names" == *",codex,"* ]]; return
+    fi
+    pid=$PPID
+    while [ -n "$pid" ] && [ "$pid" -gt 1 ] 2>/dev/null; do
+        comm=$(cat "/proc/$pid/comm" 2>/dev/null) || return 1
+        [ "$comm" = codex ] && return 0
+        pid=$(awk '{print $4}' "/proc/$pid/stat" 2>/dev/null) || return 1
+    done
+    return 1
+}
+case "${1:-}" in
+    run|think|resume|review|transfer)
+        if [ "${CODEX_ALLOW_NESTED:-}" != 1 ] && inside_codex; then
+            MODE_NAME=$1
+            fail_usage "you are inside a Codex pane: a nested codex exec is killed when your tool call ends (exit 130). Ask your subcommander for a separate herd codex pane as the review seat (CODEX_ALLOW_NESTED=1 overrides)"
+        fi ;;
+esac
+
 case "$1" in
     run)      MODE_NAME=run;      shift; run_codex "$@" ;;
     think)    MODE_NAME=think;    shift; think_codex "$@" ;;
