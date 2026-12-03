@@ -7,10 +7,10 @@
 # before session creation) = no recovery: an honest non-zero exit instead.
 #
 # Usage:
-#   codex.sh run "prompt" [--dir PATH] [--model MODEL] [--effort LEVEL] [--sandbox MODE] [--image FILE] [--ephemeral] [--schema FILE] [--add-dir PATH] [--fast]
-#   codex.sh think "prompt" [--dir PATH] [--model MODEL] [--effort LEVEL] [--image FILE] [--ephemeral] [--schema FILE] [--fast]
-#   codex.sh resume [--session ID | --last] "prompt" [--dir PATH] [--model MODEL] [--effort LEVEL] [--fast]
-#   codex.sh review [--base BRANCH | --commit SHA | --uncommitted] ["custom instructions"]
+#   codex.sh run "prompt" [--dir PATH] [--model MODEL] [--effort LEVEL] [--sandbox MODE] [--image FILE] [--ephemeral] [--schema FILE] [--add-dir PATH] [--fast|--ultrafast]
+#   codex.sh think "prompt" [--dir PATH] [--model MODEL] [--effort LEVEL] [--image FILE] [--ephemeral] [--schema FILE] [--fast|--ultrafast]
+#   codex.sh resume [--session ID | --last] "prompt" [--dir PATH] [--model MODEL] [--effort LEVEL] [--fast|--ultrafast]
+#   codex.sh review [--base BRANCH | --commit SHA | --uncommitted] [--ultrafast] ["custom instructions"]
 #   codex.sh transfer [--source <claude-jsonl> | --latest] [--dir PATH]
 #       Imports a Claude Code transcript (must live under ~/.claude/projects)
 #       into a persistent Codex thread via the app-server protocol; the SESSION
@@ -126,6 +126,7 @@ RESUME_MODE=false   # resume must always produce a verifiable session header
 MODE_NAME=""        # for the guaranteed CODEX_START line
 ANNOUNCED=false
 FAST=false          # --fast: service_tier="fast" (2x cost) — explicit opt-in only
+ULTRAFAST=false     # --ultrafast: service_tier="ultrafast" (gpt-6.2-sol, US only, 3x API price) — explicit opt-in only
 SEAT_DIR=""         # think: private folder whose AGENTS.md is the task; codex runs there
 SEAT_PROMPT="Execute the task in ./AGENTS.md."
 SEAT_MAX_BYTES=102400   # AGENTS.md is read up to project_doc_max_bytes (131072 here)
@@ -171,6 +172,8 @@ usage() {
         '                     turn at config.toml'"'"'s effort, not the session'"'"'s' \
         '  --fast             service_tier="fast" (2x cost, 2x speed). Explicit per-run' \
         '                     opt-in only — without it the wrapper pins tier "default"' \
+        '  --ultrafast        service_tier="ultrafast" (gpt-6.2-sol only, US only, 3x API price).' \
+        '                     Explicit per-run opt-in; also accepted by review' \
         '  --sandbox MODE     Sandbox: read-only|workspace-write|danger-full-access' \
         '  --image FILE       Attach an image (repeatable)' \
         '  --ephemeral        Do not persist session to disk. Disables capacity recovery' \
@@ -403,7 +406,7 @@ codex_succeeded() {
     [ "${CODEX_EXIT_CODE:-1}" -eq 0 ] && grep -q '[^[:space:]]' "$OUTPUT_FILE" 2>/dev/null
 }
 
-tier_name() { $FAST && echo fast || echo default; }
+tier_name() { if $ULTRAFAST; then echo ultrafast; elif $FAST; then echo fast; else echo default; fi; }
 
 build_recovery_cmd() { # $1 = session id — SAME model/effort/schema/SANDBOX as the primary run
     CMD=("$CODEX_BIN" exec resume --skip-git-repo-check)
@@ -511,6 +514,7 @@ parse_common_flags() {
             --add-dir)   need_value "$1" $#; ADD_DIRS+=("$2"); shift 2 ;;
             --search)    SEARCH=true; shift ;;
             --fast)      FAST=true; shift ;;
+            --ultrafast) ULTRAFAST=true; shift ;;
             --*)         fail_usage "unknown flag '$1' (a prompt starting with '-'? pass it after --)" ;;
             *)
                 if [[ -z "$PROMPT" ]]; then
@@ -684,6 +688,7 @@ resume_codex() {
             --effort)   need_value "$1" $#; EFFORT="$2"; shift 2 ;;
             --all)      show_all=true; shift ;;   # legacy no-op: --last is wrapper-resolved globally now
             --fast)     FAST=true; shift ;;
+            --ultrafast) ULTRAFAST=true; shift ;;
             --*)        fail_usage "unknown flag '$1' (a prompt starting with '-'? pass it after --)" ;;
             *)
                 if [[ -z "$PROMPT" ]]; then
@@ -786,6 +791,7 @@ review_codex() {
             --base)        need_value "$1" $#; base="$2"; shift 2 ;;
             --commit)      need_value "$1" $#; commit="$2"; shift 2 ;;
             --uncommitted) uncommitted=true; shift ;;
+            --ultrafast)   ULTRAFAST=true; shift ;;
             --dir)         need_value "$1" $#; DIR="$2"; shift 2 ;;
             --*)           fail_usage "unknown flag '$1' (a prompt starting with '-'? pass it after --)" ;;
             *)
@@ -813,7 +819,7 @@ review_codex() {
     # review has no -s flag and CLONES the current config's sandbox — without
     # this override a full-access user config makes "read-only review" a lie
     CMD+=(-c 'sandbox_mode="read-only"')
-    FAST=false; CMD+=(-c 'service_tier="default"')   # review clones config too — never fast
+    FAST=false; CMD+=(-c "service_tier=\"$(tier_name)\"")   # review clones config too — never fast; ultrafast only by --ultrafast
     MEMORIES_OFF=true; CMD+=(-c 'memories.use_memories=false')
     GUARD=true   # review diffs its cwd repo, so no seat folder: memories off + guard only
     [[ -n "$base" ]]   && CMD+=(--base "$base")

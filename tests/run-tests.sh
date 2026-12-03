@@ -465,6 +465,22 @@ expect "resume-tier: resume pins tier default"     grep -qx -- 'service_tier="de
 run_case review-tier ok_review 0 ok -- review --uncommitted
 expect "review-tier: review pins tier default"     grep -qx -- 'service_tier="default"' "$LAST_STATE.args.1"
 
+# 36b. --ultrafast (Tom, ENG-8584: reviews on ultrafast) pins service_tier=ultrafast on
+#      think, resume and review, shows in CODEX_START, and recovery keeps it
+run_case ultra-think ok 0 ok -- think "test prompt" --ultrafast
+expect "ultra-think: tier ultrafast requested"      grep -qx -- 'service_tier="ultrafast"' "$LAST_STATE.args.1"
+expect "ultra-think: one tier only"                 test "$(grep -c -- 'service_tier=' "$LAST_STATE.args.1")" = "1"
+expect "ultra-think: CODEX_START shows tier"        grep -q '^CODEX_START: .* tier=ultrafast ' "$LAST_OUT"
+mk_rollout ultra-recover
+run_case ultra-recover capacity_then_resume_ok 0 ok_recovered -- think "test prompt" --ultrafast
+expect "ultra-recover: recovery kept ultrafast"     grep -qx -- 'service_tier="ultrafast"' "$LAST_STATE.args.2"
+mk_rollout ultra-resume
+run_case ultra-resume ok 0 ok -- resume --session "$SID" "follow-up" --ultrafast
+expect "ultra-resume: resume pins ultrafast"        grep -qx -- 'service_tier="ultrafast"' "$LAST_STATE.args.1"
+run_case ultra-review ok_review 0 ok -- review --uncommitted --ultrafast
+expect "ultra-review: review pins ultrafast"        grep -qx -- 'service_tier="ultrafast"' "$LAST_STATE.args.1"
+expect "ultra-review: one tier only"                test "$(grep -c -- 'service_tier=' "$LAST_STATE.args.1")" = "1"
+
 # 37. resume pins model + effort. codex exec resume applies config.toml's
 #     effort, not the session's, so an unpinned resume silently ran at medium.
 mk_rollout resume-defaults
