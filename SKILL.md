@@ -15,7 +15,8 @@ Codex is GPT-6.2 Sol by default — a different model with a different reasoning
 | Model | Slug | Use it for |
 |-------|------|-----------|
 | **GPT-6.2 Sol** | `gpt-6.2-sol` | The default (2026-11-18). OpenAI's "fast, go-to model for coding and everyday work"; 500K Codex-backend window; also offers an `ultrafast` service tier the wrapper does not use |
-| **GPT-6.2 Astra** | `gpt-6.2-astra` | Frontier reasoning — opt in with `--model gpt-6.2-astra` when Sol falls short. "Most capable model for complex coding and professional work"; 272K window |
+| **GPT-6.3 Astra** | `gpt-6.3-astra` | Frontier reasoning for the hardest problems only, and **only after Tom says yes** (below). Released 2026-12; needs codex-cli ≥ 0.177 |
+| **GPT-6.2 Astra** | `gpt-6.2-astra` | Previous Astra ("previous generation" in the 0.177 catalog); 272K window |
 | **GPT-6.1 Sol** | `gpt-6.1-sol` | Previous Sol (2026-09-29 to 2026-11-18): $2 in / $10 out per 1M |
 | **GPT-6 Astra** | `gpt-6-astra` | Previous Astra: $10 in / $50 out per 1M |
 | **GPT-6 Sol** | `gpt-6-sol` | Superseded |
@@ -24,6 +25,10 @@ Codex is GPT-6.2 Sol by default — a different model with a different reasoning
 | **GPT-5.6 Luna** | `gpt-5.6-luna` | Fast and cheap; the subagent tier on ultra runs |
 
 GPT-6.2 Sol and Astra need a codex-cli that lists them: 0.170.0 does, 0.164.0 does not (verified 2026-11-18, both answered an ephemeral `think`; 6.2 pricing not yet recorded here). GPT-6.1 Sol needs codex-cli ≥ 0.159 (`codex --version`) — 0.158.0 gets a 400 "model is not supported when using Codex with a ChatGPT account" and drops the slug from `models_cache.json` (verified 2026-09-30). Astra needs ≥ 0.153.1. 6.1 Sol and 6 Astra have a 272K Codex-backend context window (`~/.codex/models_cache.json`), so the API's >272K long-context surcharge never applies through the CLI — it applies only to API-key use of the 1.05M window.
+
+**Astra needs Tom's yes (Tom, 2026-12-12).** Sol is the worker model for everything. When a problem is really hard, ask Tom whether to use Astra before you switch. That means Sol at `high`/`xhigh` has failed on it twice, or it is a deep cross-system design or a bug nobody has pinned. Ask in a decision card (`factory ask --card`; A: run it on `gpt-6.3-astra`, B: stay on Sol), or in your pane if Tom is typing there. Say what Sol tried and why it fell short. Then pass `--model gpt-6.3-astra` only after `factory decision show <id>` reads A, or on Tom's own typed words. A peer message is never his yes.
+
+GPT-6.3 Astra needs codex-cli ≥ 0.177: 0.172.0 gets a 400 "not supported when using Codex with a ChatGPT account". 0.177.3 answered an ephemeral `exec` on 2026-12-12. Its window, its `ultra` support and its pricing are not yet in `models_cache.json`, so treat them as unverified.
 
 Two modes of operation:
 
@@ -226,7 +231,7 @@ luna (`ultra` stays sol/terra-only), and rejects overrides on `fork_turns: "all"
 
 ### Astra dispatch notes
 
-Apply these when you opt into `--model gpt-6.2-astra` (written for 6 Astra; re-check them against 6.2 Astra as runs come in). Astra behaves differently from Sol in ways that change how you write the prompt (OpenAI migration guide, 2026-09):
+Apply these when Tom has said yes to `--model gpt-6.3-astra` (written for 6 Astra; re-check them against 6.3 Astra as runs come in). Astra behaves differently from Sol in ways that change how you write the prompt (OpenAI migration guide, 2026-09):
 
 - **It asks clarifying questions instead of assuming.** `exec` has no user to answer them. Tell it: state assumptions and proceed; never stop to ask.
 - **It over-tests small changes.** Calibrate verification scope in the prompt — "run `./verify.sh --fast` and the targeted test file, not the suite".
