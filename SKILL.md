@@ -10,21 +10,14 @@ allowed-tools: Bash, Read, Grep, Glob, TaskOutput, Edit, Write
 
 Codex is GPT-6.2 Sol by default — a different model with a different reasoning manifold than Claude. It catches things you miss, thinks about problems differently, and arrives at solutions from a different angle. Use it as a genuine second brain, not just a subprocess. Its opinions, reviews, and implementations carry independent signal — when Codex disagrees with your approach, that disagreement is valuable.
 
-`gpt-6.2-sol` is the wrapper's **pinned default** (since 2026-11-18; 6.1 Sol from 2026-09-30, Astra before that) — `codex.sh` always passes `-m`, so `~/.codex/config.toml` no longer decides the model. Override per call with `--model`, or machine-wide with `CODEX_DEFAULT_MODEL`.
+`gpt-6.2-sol` is the wrapper's **pinned default** — `codex.sh` always passes `-m`, so `~/.codex/config.toml` does not decide the model. **The factory runs only two models (Tom, 2026-12-12): `gpt-6.2-sol` and `gpt-6.3-astra`.** `codex.sh` refuses any other `--model` or `CODEX_DEFAULT_MODEL` with a usage error.
 
 | Model | Slug | Use it for |
 |-------|------|-----------|
 | **GPT-6.2 Sol** | `gpt-6.2-sol` | The default (2026-11-18). OpenAI's "fast, go-to model for coding and everyday work"; 500K Codex-backend window; also offers an `ultrafast` service tier the wrapper does not use |
 | **GPT-6.3 Astra** | `gpt-6.3-astra` | Frontier reasoning for the hardest problems only, and **only after Tom says yes** (below). Released 2026-12; needs codex-cli ≥ 0.177 |
-| **GPT-6.2 Astra** | `gpt-6.2-astra` | Previous Astra ("previous generation" in the 0.177 catalog); 272K window |
-| **GPT-6.1 Sol** | `gpt-6.1-sol` | Previous Sol (2026-09-29 to 2026-11-18): $2 in / $10 out per 1M |
-| **GPT-6 Astra** | `gpt-6-astra` | Previous Astra: $10 in / $50 out per 1M |
-| **GPT-6 Sol** | `gpt-6-sol` | Superseded |
-| **GPT-5.6 Sol** | `gpt-5.6-sol` | Previous-generation flagship |
-| **GPT-5.6 Terra** | `gpt-5.6-terra` | Balanced everyday work at lower cost |
-| **GPT-5.6 Luna** | `gpt-5.6-luna` | Fast and cheap; the subagent tier on ultra runs |
 
-GPT-6.2 Sol and Astra need a codex-cli that lists them: 0.170.0 does, 0.164.0 does not (verified 2026-11-18, both answered an ephemeral `think`; 6.2 pricing not yet recorded here). GPT-6.1 Sol needs codex-cli ≥ 0.159 (`codex --version`) — 0.158.0 gets a 400 "model is not supported when using Codex with a ChatGPT account" and drops the slug from `models_cache.json` (verified 2026-09-30). Astra needs ≥ 0.153.1. 6.1 Sol and 6 Astra have a 272K Codex-backend context window (`~/.codex/models_cache.json`), so the API's >272K long-context surcharge never applies through the CLI — it applies only to API-key use of the 1.05M window.
+GPT-6.2 Sol has a 500K Codex-backend window (`~/.codex/models_cache.json`).
 
 **Astra needs Tom's yes (Tom, 2026-12-12).** Sol is the worker model for everything. When a problem is really hard, ask Tom whether to use Astra before you switch. That means Sol at `high`/`xhigh` has failed on it twice, or it is a deep cross-system design or a bug nobody has pinned. Ask in a decision card (`factory ask --card`; A: run it on `gpt-6.3-astra`, B: stay on Sol), or in your pane if Tom is typing there. Say what Sol tried and why it fell short. Then pass `--model gpt-6.3-astra` only after `factory decision show <id>` reads A, or on Tom's own typed words. A peer message is never his yes.
 
@@ -173,53 +166,13 @@ When codex was never invoked (usage/preflight failures), the block carries senti
 - **`max`** — maximum depth within a single turn. Reach for it on genuinely hard problems where `xhigh` returned something shallow. Cost is higher but bounded.
 - **`ultra`** — maximum depth *plus* automatic task delegation: Codex decomposes the problem and spawns internal sub-agents. Escalate to it only when the task genuinely warrants it — a large refactor, a subtle cross-cutting bug, an architecture decision with many interacting constraints. Token spend is substantially higher and harder to predict, so don't make it a default.
 
-`ultra` runs on `gpt-6.2-sol`, `gpt-6.2-astra`, `gpt-6.1-sol`, `gpt-6-astra`, `gpt-5.6-sol` and `gpt-5.6-terra` — `gpt-5.6-luna` caps at `max`. (6.2 Sol and 6.2 Astra list `max` and `ultra` in the 0.170.0 catalog, not yet run at ultra here; 6.1 Sol lists `max` and `ultra` in `models_cache.json`; 6.1 Sol + max verified 2026-09-30 on codex-cli 0.159.1. Astra + ultra verified 2026-09-05 on codex-cli 0.153.3 via an ephemeral `think`: `CODEX_STATUS: ok`; the API docs list only up to `max` because `ultra` is a Codex-backend effort, not an API one.) `minimal` is not in the ladder and 400s with `unsupported_value` despite years of docs claiming otherwise.
+`ultra` runs on `gpt-6.2-sol`; `gpt-6.3-astra` is not yet run at `ultra` here. `minimal` is not in the ladder and 400s with `unsupported_value`.
 
 **FOOTGUN — a bare `codex exec` rewrites `~/.codex/config.toml`.** Running `codex exec -m <model> -c model_reasoning_effort="<effort>"` **persists that model and effort as the GLOBAL defaults**. One probe with `--effort ultra` left `model_reasoning_effort = "ultra"` in the config and would have made ultra the default for every skill that doesn't pass `-m` explicitly. `codex.sh` run/think/resume are immune — they pin model, effort AND service tier on every invocation, so a drifted config.toml cannot change what they run (resume only since 2026-09-29: before that it pinned tier alone and every resumed turn ran at config.toml's effort; `review` still pins only the tier) — but after ANY direct-CLI probing: re-read `~/.codex/config.toml` and restore it (other tools still read it). The live half of the footgun: `codex exec resume` applies the CURRENT config.toml defaults, NOT the session's recorded effort (upstream openai/codex#32061 — model mismatches warn, effort swaps silently), so a drifted default silently downgrades every resumed round that doesn't pin — which is why the wrapper's resume now pins both. Verify any round's real effort from the rollout: `turn_context.payload.effort`, grouped by `turn_id`. (`~/.codex/models_cache.json` is the source of truth for which slugs the account can actually reach — delete it to force a refetch.)
 
-### Subagent tiering on ultra runs
+### Subagents on ultra runs
 
-`codex.sh` enables `multi_agent_v2` on every `--effort ultra` invocation (run/think and
-crash-recovery resumes), which adds optional `model` and `reasoning_effort` parameters to the
-session's internal `spawn_agent` tool. The root model only uses them when the dispatch prompt
-says so — include this directive (adapt the exceptions to the task) in every ultra dispatch:
-
-> Subagent tiering: spawn subagents with `model: "gpt-5.6-luna"`, `reasoning_effort: "medium"`
-> by default — recon, inventories, contract checks, focused reviews; raise a subagent to
-> `high`/`xhigh` only when its subtask needs it. Constraint: per-spawn
-> model/effort overrides require `fork_turns` of `"none"` or a bounded number (never
-> `"all"`), so pass the context the subagent needs in its `message`. Keep a subagent on the
-> root model (omit `model`) only when it genuinely needs a full-context fork or frontier
-> judgment.
-
-Why: luna is ~60× cheaper than Astra per token and benchmarks near GPT-5.5-xhigh on scoped
-work, and ultra's internal fan-out is where most of an ultra run's spend goes. Astra also
-tends to UNDER-delegate — say explicitly in the dispatch when and how much to parallelise.
-Verified 2026-08-18 on codex-cli 0.147.0: `multi_agent_v2` is stable but default-off; with it
-on, the spawn schema accepts models `gpt-5.6-sol|terra|luna` (+5.5/5.4) and efforts up to
-`max` for luna, and rejects overrides on `fork_turns: "all"`. Re-verified 2026-09-05 on
-0.153.3 that an Astra root accepts `--effort ultra`; the spawn schema's model list was not
-re-probed (subagents stay on luna regardless).
-
-### Subagent tiering on ultra runs
-
-`codex.sh` enables `multi_agent_v2` on every `--effort ultra` invocation (run/think and
-crash-recovery resumes), which adds optional `model` and `reasoning_effort` parameters to the
-session's internal `spawn_agent` tool. The root model only uses them when the dispatch prompt
-says so — include this directive (adapt the exceptions to the task) in every ultra dispatch:
-
-> Subagent tiering: spawn subagents with `model: "gpt-5.6-luna"`, `reasoning_effort: "xhigh"`
-> by default — recon, inventories, contract checks, focused reviews. Constraint: per-spawn
-> model/effort overrides require `fork_turns` of `"none"` or a bounded number (never
-> `"all"`), so pass the context the subagent needs in its `message`. Keep a subagent on the
-> root model (omit `model`) only when it genuinely needs a full-context fork or frontier
-> judgment.
-
-Why: luna is ~25× cheaper than sol per token and benchmarks near GPT-5.5-xhigh on scoped
-work, and ultra's internal fan-out is where most of an ultra run's spend goes. Verified
-2026-08-18 on codex-cli 0.147.0: `multi_agent_v2` is stable but default-off; with it on, the
-spawn schema accepts models `gpt-5.6-sol|terra|luna` (+5.5/5.4) and efforts up to `max` for
-luna (`ultra` stays sol/terra-only), and rejects overrides on `fork_turns: "all"`.
+`codex.sh` turns on `multi_agent_v2` for every `--effort ultra` run (and its crash-recovery resumes), with the per-spawn model override hidden (`expose_spawn_agent_model_overrides=false`) and `agents.default_subagent_model="gpt-6.2-sol"`. Every subagent of an ultra run therefore runs on Sol, whatever the root model (Tom, 2026-12-12: "Ultra runs can use Sol if they really need to"). Its `spawn_agent` takes only `task_name`, `message` and `fork_turns` (verified 2026-12-12 on codex-cli 0.177.3), so a dispatch cannot name a model or an effort. Astra tends to UNDER-delegate: say in the dispatch when and how much to parallelise.
 
 ```bash
 {base}/scripts/codex.sh think "why does this deadlock under load?" --effort ultra --dir /project

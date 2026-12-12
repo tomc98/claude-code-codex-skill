@@ -66,26 +66,14 @@
 
 ## Models
 
-GPT-6.2 Sol and GPT-6.2 Astra (like 6.1 Sol and 6 Astra) are single slugs; GPT-5.6 ships as three capability tiers — the generation number and the tier name advance independently.
+The factory runs only two models (Tom, 2026-12-12). `codex.sh` refuses every other slug with a usage error.
 
 | Model | Use Case |
 |-------|----------|
-| `gpt-6.2-sol` | Workhorse (2026-11-18). **The default** — codex.sh pins it; listed by codex-cli 0.170.0 (not 0.164.0). 500K Codex-backend window; service tiers fast and ultrafast |
-| `gpt-6.2-astra` | Frontier (2026-11-18). Listed by codex-cli 0.170.0. 272K Codex-backend window |
-| `gpt-6.1-sol` | Previous workhorse (2026-09-29); needs codex-cli ≥ 0.159 |
-| `gpt-6-astra` | Previous frontier (2026-09-03); needs codex-cli ≥ 0.153.1 |
-| `gpt-6-sol` | Superseded |
-| `gpt-5.6-sol` | Previous flagship agentic coding model; the cheaper fallback |
-| `gpt-5.6-terra` | Balanced everyday work, lower cost |
-| `gpt-5.6-luna` | Fast and affordable; caps at `max` effort; the ultra subagent tier |
-| `gpt-5.5` | Previous frontier model |
-| `gpt-5.4` | Strong everyday coding |
-| `gpt-5.4-mini` | Small, fast, cost-efficient |
-| `gpt-5.3-codex-spark` | Ultra-fast, text-only; not available via API |
+| `gpt-6.2-sol` | **The default** for all work — codex.sh pins it. 500K Codex-backend window |
+| `gpt-6.3-astra` | The hardest problems, only after Tom says yes (SKILL.md). Needs codex-cli ≥ 0.177; window and pricing not yet recorded |
 
-There is no bare `gpt-5.6` slug — always name a tier. There is no `gpt-6` slug either — name `gpt-6.2-sol` or `gpt-6.2-astra`.
-
-To see exactly what your account can reach, read `~/.codex/models_cache.json`; the CLI refreshes it from OpenAI and it is the source of truth. Slugs that have aged out (`gpt-5.3-codex`, `gpt-5.5-pro`, `gpt-5.1-codex-mini`, `gpt-5.1-codex-max`) now fail with a 400.
+`~/.codex/models_cache.json` lists what the account can reach; the CLI refreshes it from OpenAI.
 
 ## Reasoning Effort
 
@@ -98,7 +86,7 @@ To see exactly what your account can reach, read `~/.codex/models_cache.json`; t
 | `max` | Maximum single-turn depth for the hardest problems |
 | `ultra` | Maximum depth + automatic task delegation to internal sub-agents |
 
-codex.sh's default is `medium` (`CODEX_DEFAULT_EFFORT`). `ultra` runs on 6.2 Sol, 6.2 Astra, 6.1 Sol, 6 Astra, 5.6 Sol and Terra — Luna caps at `max` (Astra+ultra verified 2026-09-05 on 0.153.3). `none` and `minimal` are **not** valid efforts and will 400.
+codex.sh's default is `medium` (`CODEX_DEFAULT_EFFORT`). `ultra` runs on 6.2 Sol; 6.3 Astra is not yet run at `ultra` here. An ultra run's subagents all run on Sol. `none` and `minimal` are **not** valid efforts and will 400.
 
 Escalate to `ultra` only when the task warrants it: it spawns sub-agents, so token spend is markedly higher and less predictable. Consider pairing it with `rollout_token_budget`.
 

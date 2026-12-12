@@ -93,9 +93,9 @@ expect "happy: think ran read-only" test "$(arg_after -s "$LAST_STATE.args.1")" 
 #    carrying the exact model/effort/schema of the original run
 mk_rollout recover
 echo '{}' > "$TMP/schema.json"
-run_case recover capacity_then_resume_ok 0 ok_recovered -- think "test prompt" --model gpt-5.6-luna --schema "$TMP/schema.json"
+run_case recover capacity_then_resume_ok 0 ok_recovered -- think "test prompt" --model gpt-6.3-astra --schema "$TMP/schema.json"
 expect "recover: recovered content"        grep -q "RECOVERED FINAL" "$LAST_OUT"
-expect "recover: resume carried exact -m"     test "$(arg_after -m "$LAST_STATE.args.2")" = "gpt-5.6-luna"
+expect "recover: resume carried exact -m"     test "$(arg_after -m "$LAST_STATE.args.2")" = "gpt-6.3-astra"
 expect "recover: resume carried exact effort" test "$(arg_after -c "$LAST_STATE.args.2")" = 'model_reasoning_effort="medium"'
 expect "recover: resume carried the TIER"    grep -qx -- 'service_tier="default"' "$LAST_STATE.args.2"
 expect "recover: resume carried exact schema" test "$(arg_after --output-schema "$LAST_STATE.args.2")" = "$TMP/schema.json"
@@ -141,6 +141,12 @@ run_case notnested ok 0 ok CODEX_FAKE_ANCESTORS=zsh,claude,hc -- think "test pro
 # 8. codex rejects the invocation (bad flag value / conflicting args) → usage_error
 run_case clireject cli_reject 2 usage_error -- think "test prompt" --sandbox wat
 run_case cliconflict cli_conflict 2 usage_error -- review --uncommitted "x"
+# 8b. the factory runs only gpt-6.2-sol and gpt-6.3-astra (Tom, 2026-12-12); codex never invoked
+run_case model-refused ok 2 usage_error -- think "test prompt" --model gpt-6.2-astra
+expect "model-refused: codex never invoked"  test "$(cat "$TMP/state-model-refused")" = "0"
+run_case model-env-refused ok 2 usage_error CODEX_DEFAULT_MODEL=gpt-5.6-luna -- run "test prompt"
+mk_rollout resume-model-refused
+run_case resume-model-refused ok 2 usage_error -- resume --session "$SID" --model gpt-6-luna "follow-up"
 
 # 9. resume with junk session id → usage_error, codex never invoked
 run_case badid ok 2 usage_error -- resume --session "not-a-uuid" "hi"
@@ -443,11 +449,11 @@ expect "defaults-run: effort medium pinned"        grep -qx -- 'model_reasoning_
 expect "defaults-run: tier default pinned"         grep -qx -- 'service_tier="default"' "$LAST_STATE.args.1"
 
 # 35. env overrides for the pinned defaults; explicit flags still win over env
-run_case env-defaults ok 0 ok CODEX_DEFAULT_MODEL=gpt-5.6-sol CODEX_DEFAULT_EFFORT=high -- think "test prompt"
-expect "env-defaults: CODEX_DEFAULT_MODEL honoured"  test "$(arg_after -m "$LAST_STATE.args.1")" = "gpt-5.6-sol"
+run_case env-defaults ok 0 ok CODEX_DEFAULT_MODEL=gpt-6.3-astra CODEX_DEFAULT_EFFORT=high -- think "test prompt"
+expect "env-defaults: CODEX_DEFAULT_MODEL honoured"  test "$(arg_after -m "$LAST_STATE.args.1")" = "gpt-6.3-astra"
 expect "env-defaults: CODEX_DEFAULT_EFFORT honoured" grep -qx -- 'model_reasoning_effort="high"' "$LAST_STATE.args.1"
-run_case env-vs-flag ok 0 ok CODEX_DEFAULT_MODEL=gpt-5.6-sol -- think "test prompt" --model gpt-5.6-luna --effort xhigh
-expect "env-vs-flag: --model wins"                 test "$(arg_after -m "$LAST_STATE.args.1")" = "gpt-5.6-luna"
+run_case env-vs-flag ok 0 ok CODEX_DEFAULT_MODEL=gpt-6.3-astra -- think "test prompt" --model gpt-6.2-sol --effort xhigh
+expect "env-vs-flag: --model wins"                 test "$(arg_after -m "$LAST_STATE.args.1")" = "gpt-6.2-sol"
 expect "env-vs-flag: --effort wins"                grep -qx -- 'model_reasoning_effort="xhigh"' "$LAST_STATE.args.1"
 
 # 36. --fast is the ONLY way to get service_tier=fast, it is visible in CODEX_START,
@@ -484,21 +490,22 @@ expect "ultra-review: one tier only"                test "$(grep -c -- 'service_
 # 37. resume pins model + effort. codex exec resume applies config.toml's
 #     effort, not the session's, so an unpinned resume silently ran at medium.
 mk_rollout resume-defaults
-run_case resume-defaults ok 0 ok CODEX_DEFAULT_MODEL=gpt-5.6-sol CODEX_DEFAULT_EFFORT=max -- resume --session "$SID" "follow-up"
-expect "resume-defaults: CODEX_DEFAULT_MODEL pinned"   test "$(arg_after -m "$LAST_STATE.args.1")" = "gpt-5.6-sol"
+run_case resume-defaults ok 0 ok CODEX_DEFAULT_MODEL=gpt-6.3-astra CODEX_DEFAULT_EFFORT=max -- resume --session "$SID" "follow-up"
+expect "resume-defaults: CODEX_DEFAULT_MODEL pinned"   test "$(arg_after -m "$LAST_STATE.args.1")" = "gpt-6.3-astra"
 expect "resume-defaults: CODEX_DEFAULT_EFFORT pinned"  grep -qx -- 'model_reasoning_effort="max"' "$LAST_STATE.args.1"
-expect "resume-defaults: CODEX_START shows real effort" grep -q '^CODEX_START: mode=resume model=gpt-5.6-sol effort=max ' "$LAST_OUT"
+expect "resume-defaults: CODEX_START shows real effort" grep -q '^CODEX_START: mode=resume model=gpt-6.3-astra effort=max ' "$LAST_OUT"
 expect "resume-defaults: no multi_agent_v2 below ultra" bash -c '! grep -q multi_agent_v2 "'"$LAST_STATE.args.1"'"'
 expect "resume-defaults: session id still the target"  grep -qx -- "$SID" "$LAST_STATE.args.1"
 expect "resume-defaults: prompt is the last argv"      test "$(tail -1 "$LAST_STATE.args.1")" = "follow-up"
 mk_rollout resume-flags
-run_case resume-flags ok 0 ok CODEX_DEFAULT_MODEL=gpt-5.6-sol CODEX_DEFAULT_EFFORT=max -- resume --session "$SID" --model gpt-5.6-luna --effort high "follow-up"
-expect "resume-flags: --model wins over env"           test "$(arg_after -m "$LAST_STATE.args.1")" = "gpt-5.6-luna"
+run_case resume-flags ok 0 ok CODEX_DEFAULT_MODEL=gpt-6.3-astra CODEX_DEFAULT_EFFORT=max -- resume --session "$SID" --model gpt-6.2-sol --effort high "follow-up"
+expect "resume-flags: --model wins over env"           test "$(arg_after -m "$LAST_STATE.args.1")" = "gpt-6.2-sol"
 expect "resume-flags: --effort wins over env"          grep -qx -- 'model_reasoning_effort="high"' "$LAST_STATE.args.1"
 expect "resume-flags: exactly one effort pin"          test "$(grep -c -- 'model_reasoning_effort=' "$LAST_STATE.args.1")" = "1"
 mk_rollout resume-ultra
 run_case resume-ultra ok 0 ok -- resume --session "$SID" --effort ultra "follow-up"
-expect "resume-ultra: multi_agent_v2 enabled"          grep -qx -- 'features.multi_agent_v2=true' "$LAST_STATE.args.1"
+expect "resume-ultra: multi_agent_v2 enabled"          grep -qx -- 'features.multi_agent_v2={enabled=true,expose_spawn_agent_model_overrides=false}' "$LAST_STATE.args.1"
+expect "resume-ultra: subagents pinned to Sol"         grep -qx -- 'agents.default_subagent_model="gpt-6.2-sol"' "$LAST_STATE.args.1"
 mk_rollout resume-empty-effort
 run_case resume-empty-effort ok 0 ok CODEX_DEFAULT_EFFORT=max -- resume --session "$SID" --effort "" "follow-up"
 expect "resume-empty-effort: empty value falls back"   grep -qx -- 'model_reasoning_effort="max"' "$LAST_STATE.args.1"
@@ -527,7 +534,7 @@ run_case resume-last-effort ok 0 ok CODEX_DEFAULT_EFFORT=max -- resume --last "h
 expect "resume-last-effort: --last resume pins effort" grep -qx -- 'model_reasoning_effort="max"' "$LAST_STATE.args.1"
 mk_rollout resume-ultra-recover
 run_case resume-ultra-recover capacity_then_resume_ok 0 ok_recovered -- resume --session "$SID" --effort ultra "hi"
-expect "resume-ultra-recover: recovery keeps multi_agent_v2" grep -qx -- 'features.multi_agent_v2=true' "$LAST_STATE.args.2"
+expect "resume-ultra-recover: recovery keeps multi_agent_v2" grep -qx -- 'features.multi_agent_v2={enabled=true,expose_spawn_agent_model_overrides=false}' "$LAST_STATE.args.2"
 run_case resume-preflight-effort ok 2 usage_error CODEX_DEFAULT_EFFORT=max -- resume --session "not-a-uuid" "hi"
 expect "resume-preflight-effort: CODEX_START never effort=config" grep -q '^CODEX_START: .* effort=max ' "$LAST_OUT"
 

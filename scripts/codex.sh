@@ -104,6 +104,10 @@ HEARTBEAT_SECS="${CODEX_HEARTBEAT_SECS:-30}"
 RECOVER_ATTEMPTS="${CODEX_RECOVER_ATTEMPTS:-3}"
 RECOVER_BACKOFF="${CODEX_RECOVER_BACKOFF:-30}"
 DEFAULT_MODEL="${CODEX_DEFAULT_MODEL:-gpt-6.2-sol}"
+# The factory runs only these (Tom, 2026-12-12): Sol for everything, Astra only after Tom's yes.
+ALLOWED_MODELS="gpt-6.2-sol gpt-6.3-astra"
+# ultra subagents: v2 spawn schema with no per-spawn model/effort override, every subagent on Sol
+ULTRA_FLAGS=(-c 'features.multi_agent_v2={enabled=true,expose_spawn_agent_model_overrides=false}' -c 'agents.default_subagent_model="gpt-6.2-sol"')
 DEFAULT_EFFORT="${CODEX_DEFAULT_EFFORT:-medium}"
 RECOVERY_PROMPT="Continue. Your previous turn was interrupted before the final answer was delivered (model capacity or stream error). Emit your complete final answer now."
 
@@ -167,7 +171,7 @@ usage() {
         '                     run/think/resume never inherit the model from config.toml)' \
         '  --effort LEVEL     Reasoning effort: low|medium|high|xhigh|max|ultra' \
         '                     (default medium via CODEX_DEFAULT_EFFORT; ultra on' \
-        '                     gpt-6.2-sol / gpt-6.2-astra / 6.1-sol / 6-astra / 5.6-sol / 5.6-terra; luna caps at max).' \
+        '                     gpt-6.2-sol or gpt-6.3-astra; the wrapper refuses any other model).' \
         '                     resume pins both too — codex would otherwise run a resumed' \
         '                     turn at config.toml'"'"'s effort, not the session'"'"'s' \
         '  --fast             service_tier="fast" (2x cost, 2x speed). Explicit per-run' \
@@ -305,6 +309,12 @@ finish_fail() { # $1=status $2=wrapper-exit-code — diagnostics BEFORE the bloc
     exit "$2"
 }
 
+check_model() {
+    [[ -z "$MODEL" ]] && return 0
+    case " $ALLOWED_MODELS " in *" $MODEL "*) return 0 ;; esac
+    fail_usage "model '$MODEL' is not allowed: the factory runs only gpt-6.2-sol (default) and gpt-6.3-astra (after Tom's yes)"
+}
+
 fail_usage() { # $1=message — contract-shaped usage error
     ensure_announced
     echo "[codex] usage error: $1"
@@ -419,7 +429,7 @@ build_recovery_cmd() { # $1 = session id — SAME model/effort/schema/SANDBOX as
     [ -n "$SANDBOX" ] && CMD+=(-c "sandbox_mode=\"$SANDBOX\"")
     CMD+=(-c "service_tier=\"$(tier_name)\"")   # same tier as the primary run — recovery never upgrades
     # features also derive from the CURRENT invocation — keep the v2 spawn schema on recovery
-    [ "$EFFORT" = "ultra" ] && CMD+=(-c 'features.multi_agent_v2=true')
+    [ "$EFFORT" = "ultra" ] && CMD+=("${ULTRA_FLAGS[@]}")
     [ "$MEMORIES_OFF" = true ] && CMD+=(-c 'memories.use_memories=false')
     CMD+=(-o "$OUTPUT_FILE" -- "$1" "$RECOVERY_PROMPT")
 }
@@ -533,6 +543,7 @@ build_cmd() {
     local cd_dir="$DIR" prompt="$PROMPT"
     [[ -n "$SEAT_DIR" ]] && { cd_dir="$SEAT_DIR"; prompt="$SEAT_PROMPT"; }
     [[ -n "$cd_dir" ]]  && CMD+=(-C "$cd_dir")
+    check_model
     [[ -n "$MODEL" ]]   && CMD+=(-m "$MODEL")
     [[ -n "$EFFORT" ]]  && CMD+=(-c "model_reasoning_effort=\"$EFFORT\"")
     [[ -n "$SANDBOX" ]] && CMD+=(-s "$SANDBOX")
@@ -541,8 +552,8 @@ build_cmd() {
     $SEARCH              && CMD+=(-c 'features.search_tool=true')
     CMD+=(-c "service_tier=\"$(tier_name)\"")   # pinned: a drifted config.toml can never make a run fast
     # ultra spawns subagents; multi_agent_v2 (stable, default-off as of 0.147.0) adds
-    # per-spawn model/reasoning_effort params so dispatch prompts can tier them (luna xhigh)
-    [[ "$EFFORT" == "ultra" ]] && CMD+=(-c 'features.multi_agent_v2=true')
+    # a spawn schema; ULTRA_FLAGS hides its model override so every subagent runs on Sol
+    [[ "$EFFORT" == "ultra" ]] && CMD+=("${ULTRA_FLAGS[@]}")
     [[ "$MEMORIES_OFF" == true ]] && CMD+=(-c 'memories.use_memories=false')
 
     for img in "${IMAGES[@]}"; do
@@ -764,8 +775,9 @@ resume_codex() {
     RUN_DIR="$DIR"   # resume has no -C flag; cd instead
     # codex exec resume applies config.toml's model/effort, NOT the session's
     # recorded ones — pin both, exactly as build_recovery_cmd does
+    check_model
     CMD=("$CODEX_BIN" exec resume --skip-git-repo-check -m "$MODEL" -c "model_reasoning_effort=\"$EFFORT\"" -c "service_tier=\"$(tier_name)\"")
-    [[ "$EFFORT" == "ultra" ]] && CMD+=(-c 'features.multi_agent_v2=true')
+    [[ "$EFFORT" == "ultra" ]] && CMD+=("${ULTRA_FLAGS[@]}")
     CMD+=(-o "$OUTPUT_FILE" -- "$session_id")
     [[ -n "$PROMPT" ]] && CMD+=("$PROMPT")
 
